@@ -42,6 +42,8 @@ class MainActivity : ComponentActivity() {
     private val isLoadingApps = mutableStateOf(false)
     private val currentScreen = mutableStateOf("home")
     private val loadError = mutableStateOf<String?>(null)
+    private val selectedPackages = mutableStateOf<Set<String>>(emptySet())
+    private val showSelectionReview = mutableStateOf(false)
 
     private val binderReceived = Shizuku.OnBinderReceivedListener { refreshShizukuState() }
     private val binderDead = Shizuku.OnBinderDeadListener {
@@ -77,9 +79,16 @@ class MainActivity : ComponentActivity() {
                 isLoadingApps = isLoadingApps.value,
                 currentScreen = currentScreen.value,
                 loadError = loadError.value,
+                selectedPackages = selectedPackages.value,
+                showSelectionReview = showSelectionReview.value,
                 onRequestShizuku = ::requestShizukuPermission,
                 onRefresh = ::refreshDiagnostics,
                 onOpenApps = ::loadApps,
+                onToggleSelection = { packageName, checked ->
+                    selectedPackages.value = if (checked) selectedPackages.value + packageName else selectedPackages.value - packageName
+                },
+                onReviewSelection = { showSelectionReview.value = true },
+                onDismissReview = { showSelectionReview.value = false },
                 onBack = { currentScreen.value = "home" }
             )
         }
@@ -169,9 +178,14 @@ private fun VexBoostScreen(
     isLoadingApps: Boolean,
     currentScreen: String,
     loadError: String?,
+    selectedPackages: Set<String>,
+    showSelectionReview: Boolean,
     onRequestShizuku: () -> Unit,
     onRefresh: () -> Unit,
     onOpenApps: () -> Unit,
+    onToggleSelection: (String, Boolean) -> Unit,
+    onReviewSelection: () -> Unit,
+    onDismissReview: () -> Unit,
     onBack: () -> Unit
 ) {
     MaterialTheme(colorScheme = darkColorScheme(
@@ -179,7 +193,7 @@ private fun VexBoostScreen(
         onBackground = Color.White, onSurface = Color.White
     )) {
         if (currentScreen == "apps") {
-            AppsScreen(apps, isLoadingApps, loadError, onBack)
+            AppsScreen(apps, isLoadingApps, loadError, selectedPackages, showSelectionReview, onToggleSelection, onReviewSelection, onDismissReview, onBack)
         } else {
             DashboardScreen(
                 shizukuConnected, shizukuAuthorized, shizukuMessage,
@@ -244,6 +258,11 @@ private fun AppsScreen(
     apps: List<InstalledAppInfo>,
     isLoading: Boolean,
     error: String?,
+    selectedPackages: Set<String>,
+    showSelectionReview: Boolean,
+    onToggleSelection: (String, Boolean) -> Unit,
+    onReviewSelection: () -> Unit,
+    onDismissReview: () -> Unit,
     onBack: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().background(Black).padding(16.dp)) {
@@ -253,25 +272,51 @@ private fun AppsScreen(
             Text("BLOATWARE HUNTER", color = Orange, fontWeight = FontWeight.Black, fontSize = 18.sp)
         }
         Text("${apps.size} aplicativos identificados", color = Steel, fontSize = 11.sp)
-        Text("Classificação inicial por origem. Nenhum pacote é marcado automaticamente como removível.", color = Steel, fontSize = 10.sp)
+        Text("Verde: app do usuário. Amarelo: sistema que exige análise. Vermelho: componente protegido.", color = Steel, fontSize = 10.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${selectedPackages.size} selecionado(s)", color = Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onReviewSelection, enabled = selectedPackages.isNotEmpty()) { Text("REVISAR LOTE") }
+        }
         when {
             isLoading -> CircularProgressIndicator(color = Orange, modifier = Modifier.padding(20.dp))
             error != null -> Text(error, color = Color(0xFFFF8A80), modifier = Modifier.padding(12.dp))
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-                items(apps, key = { it.packageName }) { app -> AppRow(app) }
+                items(apps, key = { it.packageName }) { app -> AppRow(app, selectedPackages.contains(app.packageName), onToggleSelection) }
             }
         }
+    }
+    if (showSelectionReview) {
+        val selected = apps.filter { it.packageName in selectedPackages }
+        AlertDialog(
+            onDismissRequest = onDismissReview,
+            title = { Text("REVISÃO DE SELEÇÃO") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${selected.size} pacote(s) selecionado(s).")
+                    selected.forEach { Text("• ${it.label} — ${it.category}", fontSize = 12.sp) }
+                    Text("Esta etapa apenas revisa a lista. Nenhum pacote será removido. A remoção de apps do sistema exige executor Shizuku dedicado, proteção contra dependências e confirmação final.", fontSize = 11.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismissReview) { Text("ENTENDI") } },
+            containerColor = Panel,
+            titleContentColor = Orange,
+            textContentColor = Color.White
+        )
     }
 }
 
 @Composable
-private fun AppRow(app: InstalledAppInfo) {
+private fun AppRow(app: InstalledAppInfo, selected: Boolean, onToggleSelection: (String, Boolean) -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(10.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(app.label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             Text(app.packageName, color = Steel, fontSize = 10.sp)
             Text(app.category, color = Orange, fontSize = 10.sp)
-            Text(app.safetyNote, color = Steel, fontSize = 10.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(app.safetyNote, color = when (app.risk.name) { "PROTECTED" -> Color(0xFFFF7777); "REVIEW" -> Color(0xFFFFC266); else -> Color(0xFF75D69A) }, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Checkbox(checked = selected, onCheckedChange = { onToggleSelection(app.packageName, it) }, enabled = app.risk.name != "PROTECTED", colors = CheckboxDefaults.colors(checkedColor = Orange))
+            }
         }
     }
 }
