@@ -10,19 +10,19 @@ data class InstalledAppInfo(
     val isSystemApp: Boolean,
     val isUpdatedSystemApp: Boolean
 ) {
+    val risk: AppRisk
+        get() = AppSafetyPolicy.classify(packageName, isSystemApp)
+
     val category: String
         get() = when {
-            isUpdatedSystemApp -> "Aplicativo do sistema atualizado"
-            isSystemApp -> "Aplicativo pré-instalado"
-            else -> "Aplicativo instalado pelo usuário"
+            risk == AppRisk.PROTECTED -> "PROTEGIDO"
+            isUpdatedSystemApp -> "SISTEMA ATUALIZADO — REVISÃO"
+            isSystemApp -> "PRÉ-INSTALADO — REVISÃO"
+            else -> "APLICATIVO DO USUÁRIO"
         }
 
     val safetyNote: String
-        get() = if (isSystemApp) {
-            "Requer análise de dependências; não classificado como seguro para remoção."
-        } else {
-            "Aplicativo de usuário; remoção ainda depende de confirmação."
-        }
+        get() = AppSafetyPolicy.explanation(risk)
 }
 
 object InstalledAppsRepository {
@@ -42,6 +42,9 @@ object InstalledAppsRepository {
                 )
             }
             .filterNot { it.packageName == context.packageName }
-            .sortedWith(compareBy<InstalledAppInfo> { !it.isSystemApp }.thenBy { it.label.lowercase() })
+            .sortedWith(
+                compareBy<InstalledAppInfo> { it.risk.ordinal }
+                    .thenBy { it.label.lowercase() }
+            )
     }
 }
