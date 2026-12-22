@@ -1,10 +1,13 @@
 package com.vexboost.app
 
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,76 +17,279 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import com.vexboost.app.apps.InstalledAppInfo
+import com.vexboost.app.apps.InstalledAppsRepository
+import com.vexboost.app.monitoring.SystemMonitor
+import com.vexboost.app.monitoring.SystemSnapshot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
 private val Black = Color(0xFF090B0D)
 private val Panel = Color(0xFF171C20)
 private val Orange = Color(0xFFFF781F)
 private val Steel = Color(0xFFB8C0C8)
+private const val SHIZUKU_REQUEST_CODE = 4102
 
 class MainActivity : ComponentActivity() {
-    private val binderReceived = Shizuku.OnBinderReceivedListener { refreshShizuku() }
-    private val binderDead = Shizuku.OnBinderDeadListener { refreshShizuku() }
+    private val shizukuConnected = mutableStateOf(false)
+    private val shizukuAuthorized = mutableStateOf(false)
+    private val shizukuMessage = mutableStateOf("Verificando serviço Shizuku…")
+    private val snapshot = mutableStateOf<SystemSnapshot?>(null)
+    private val apps = mutableStateOf<List<InstalledAppInfo>>(emptyList())
+    private val isLoadingApps = mutableStateOf(false)
+    private val currentScreen = mutableStateOf("home")
+    private val loadError = mutableStateOf<String?>(null)
+
+    private val binderReceived = Shizuku.OnBinderReceivedListener { refreshShizukuState() }
+    private val binderDead = Shizuku.OnBinderDeadListener {
+        shizukuConnected.value = false
+        shizukuAuthorized.value = false
+        shizukuMessage.value = "Serviço Shizuku desconectado"
+    }
+    private val permissionResult = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == SHIZUKU_REQUEST_CODE) {
+            shizukuAuthorized.value = grantResult == PackageManager.PERMISSION_GRANTED
+            shizukuMessage.value = if (shizukuAuthorized.value) {
+                "VEX BOOST autorizado pelo Shizuku"
+            } else {
+                "Autorização não concedida"
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Shizuku.addBinderReceivedListenerSticky(binderReceived)
         Shizuku.addBinderDeadListener(binderDead)
-        setContent { VexBoostScreen(shizukuReady = Shizuku.pingBinder()) }
+        Shizuku.addRequestPermissionResultListener(permissionResult)
+        refreshShizukuState()
+        refreshDiagnostics()
+        setContent {
+            VexBoostScreen(
+                shizukuConnected = shizukuConnected.value,
+                shizukuAuthorized = shizukuAuthorized.value,
+                shizukuMessage = shizukuMessage.value,
+                snapshot = snapshot.value,
+                apps = apps.value,
+                isLoadingApps = isLoadingApps.value,
+                currentScreen = currentScreen.value,
+                loadError = loadError.value,
+                onRequestShizuku = ::requestShizukuPermission,
+                onRefresh = ::refreshDiagnostics,
+                onOpenApps = ::loadApps,
+                onBack = { currentScreen.value = "home" }
+            )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshShizukuState()
+        refreshDiagnostics()
     }
 
     override fun onDestroy() {
         Shizuku.removeBinderReceivedListener(binderReceived)
         Shizuku.removeBinderDeadListener(binderDead)
+        Shizuku.removeRequestPermissionResultListener(permissionResult)
         super.onDestroy()
     }
 
-    private fun refreshShizuku() {
-        // A tela consulta o estado novamente ao ser recriada/retomada.
+    private fun refreshShizukuState() {
+        val connected = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        shizukuConnected.value = connected
+        if (!connected) {
+            shizukuAuthorized.value = false
+            shizukuMessage.value = "Abra o Shizuku e inicie o serviço"
+            return
+        }
+        val granted = runCatching {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        shizukuAuthorized.value = granted
+        shizukuMessage.value = if (granted) {
+            "VEX BOOST autorizado pelo Shizuku"
+        } else {
+            "Serviço ativo; falta autorizar o VEX BOOST"
+        }
+    }
+
+    private fun requestShizukuPermission() {
+        if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+            shizukuMessage.value = "Inicie o serviço no aplicativo Shizuku primeiro"
+            return
+        }
+        runCatching {
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                shizukuAuthorized.value = true
+                shizukuMessage.value = "VEX BOOST já está autorizado"
+            } else {
+                Shizuku.requestPermission(SHIZUKU_REQUEST_CODE)
+            }
+        }.onFailure {
+            shizukuMessage.value = "Não foi possível solicitar autorização: serviço indisponível"
+        }
+    }
+
+    private fun refreshDiagnostics() {
+        lifecycleScope.launch {
+            snapshot.value = runCatching { SystemMonitor.read(this@MainActivity) }.getOrNull()
+        }
+    }
+
+    private fun loadApps() {
+        currentScreen.value = "apps"
+        if (apps.value.isNotEmpty() || isLoadingApps.value) return
+        isLoadingApps.value = true
+        loadError.value = null
+        lifecycleScope.launch {
+            try {
+                apps.value = withContext(Dispatchers.IO) {
+                    InstalledAppsRepository.load(this@MainActivity)
+                }
+            } catch (_: Exception) {
+                loadError.value = "Não foi possível listar os aplicativos instalados."
+            } finally {
+                isLoadingApps.value = false
+            }
+        }
     }
 }
 
 @Composable
-private fun VexBoostScreen(shizukuReady: Boolean) {
+private fun VexBoostScreen(
+    shizukuConnected: Boolean,
+    shizukuAuthorized: Boolean,
+    shizukuMessage: String,
+    snapshot: SystemSnapshot?,
+    apps: List<InstalledAppInfo>,
+    isLoadingApps: Boolean,
+    currentScreen: String,
+    loadError: String?,
+    onRequestShizuku: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenApps: () -> Unit,
+    onBack: () -> Unit
+) {
     MaterialTheme(colorScheme = darkColorScheme(
         background = Black, surface = Panel, primary = Orange,
         onBackground = Color.White, onSurface = Color.White
     )) {
-        Column(
-            modifier = Modifier.fillMaxSize().background(Black).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text("VEX BOOST", color = Orange, fontSize = 27.sp, fontWeight = FontWeight.Black)
-            Text("HYBRID PERFORMANCE  /  ANDROID 11", color = Steel, fontSize = 10.sp)
-            Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("CENTRAL DE SISTEMA", color = Steel, fontSize = 11.sp)
-                    Text("Diagnóstico aguardando leitura", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text("RAM, CPU, armazenamento e bateria serão exibidos somente após coleta real.", color = Steel, fontSize = 12.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("SHIZUKU", color = Orange, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(10.dp))
-                        Text(if (shizukuReady) "SERVIÇO DETECTADO" else "AGUARDANDO SERVIÇO", color = if (shizukuReady) Color(0xFF75D69A) else Steel, fontSize = 11.sp)
-                    }
-                }
-            }
-            Text("MÓDULOS", color = Orange, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            ModuleCard("MONITORAMENTO", "Leitura real de recursos do aparelho")
-            ModuleCard("BLOATWARE HUNTER", "Inventário e classificação com proteção de apps essenciais")
-            ModuleCard("GERENCIADOR DE APPS", "Ações individuais e em lote com confirmação")
-            ModuleCard("LIMPEZA E BACKUP", "Análise de arquivos e cópias quando tecnicamente possível")
-            Spacer(Modifier.weight(1f))
-            Text("Nenhuma alteração será aplicada sem confirmação.", color = Steel, fontSize = 10.sp)
+        if (currentScreen == "apps") {
+            AppsScreen(apps, isLoadingApps, loadError, onBack)
+        } else {
+            DashboardScreen(
+                shizukuConnected, shizukuAuthorized, shizukuMessage,
+                snapshot, onRequestShizuku, onRefresh, onOpenApps
+            )
         }
     }
 }
 
 @Composable
-private fun ModuleCard(title: String, subtitle: String) {
-    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Text(subtitle, color = Steel, fontSize = 11.sp)
+private fun DashboardScreen(
+    shizukuConnected: Boolean,
+    shizukuAuthorized: Boolean,
+    shizukuMessage: String,
+    snapshot: SystemSnapshot?,
+    onRequestShizuku: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenApps: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(Black).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("VEX BOOST", color = Orange, fontSize = 27.sp, fontWeight = FontWeight.Black)
+        Text("HYBRID PERFORMANCE  /  MOTO E20", color = Steel, fontSize = 10.sp)
+        SectionCard("DIAGNÓSTICO EM TEMPO REAL") {
+            MetricLine("CPU", snapshot?.cpuPercent?.let { "$it%" } ?: "Indisponível")
+            MetricLine("RAM", snapshot?.let { "${it.ramUsedMb} / ${it.ramTotalMb} MB" } ?: "Lendo…")
+            MetricLine("ARMAZENAMENTO", snapshot?.let { "${"%.1f".format(it.storageUsedGb)} / ${"%.1f".format(it.storageTotalGb)} GB" } ?: "Lendo…")
+            MetricLine("BATERIA", snapshot?.batteryPercent?.let { "$it%" } ?: "Indisponível")
+            MetricLine("TEMPERATURA DA BATERIA", snapshot?.batteryTemperatureC?.let { "${"%.1f".format(it)} °C" } ?: "Indisponível")
+            Text("Leituras locais do Android; CPU pode não estar disponível em algumas versões.", color = Steel, fontSize = 10.sp)
+            OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) { Text("ATUALIZAR LEITURAS") }
         }
+        SectionCard("ACESSO SHIZUKU") {
+            MetricLine("SERVIÇO", if (shizukuConnected) "Conectado" else "Desconectado")
+            MetricLine("PERMISSÃO DO VEX BOOST", if (shizukuAuthorized) "Concedida" else "Pendente")
+            Text(shizukuMessage, color = Steel, fontSize = 11.sp)
+            Button(
+                onClick = onRequestShizuku,
+                enabled = shizukuConnected && !shizukuAuthorized,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Black)
+            ) { Text(if (shizukuAuthorized) "AUTORIZADO" else "AUTORIZAR VEX BOOST", fontWeight = FontWeight.Bold) }
+            Text("A permissão é solicitada pelo próprio Android/Shizuku. Nenhum comando é executado nesta etapa.", color = Steel, fontSize = 10.sp)
+        }
+        SectionCard("FERRAMENTAS") {
+            Button(
+                onClick = onOpenApps,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Panel, contentColor = Orange)
+            ) { Text("BLOATWARE HUNTER — INVENTÁRIO DE APPS") }
+            Text("A lista identifica apps do sistema e do usuário. Não presume que apps pré-instalados sejam seguros para remover.", color = Steel, fontSize = 10.sp)
+        }
+        Spacer(Modifier.weight(1f))
+        Text("VEX BOOST não encerra processos nem remove aplicativos automaticamente.", color = Steel, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun AppsScreen(
+    apps: List<InstalledAppInfo>,
+    isLoading: Boolean,
+    error: String?,
+    onBack: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().background(Black).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ VOLTAR", color = Orange) }
+            Spacer(Modifier.width(8.dp))
+            Text("BLOATWARE HUNTER", color = Orange, fontWeight = FontWeight.Black, fontSize = 18.sp)
+        }
+        Text("${apps.size} aplicativos identificados", color = Steel, fontSize = 11.sp)
+        Text("Classificação inicial por origem. Nenhum pacote é marcado automaticamente como removível.", color = Steel, fontSize = 10.sp)
+        when {
+            isLoading -> CircularProgressIndicator(color = Orange, modifier = Modifier.padding(20.dp))
+            error != null -> Text(error, color = Color(0xFFFF8A80), modifier = Modifier.padding(12.dp))
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+                items(apps, key = { it.packageName }) { app -> AppRow(app) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppRow(app: InstalledAppInfo) {
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(app.label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(app.packageName, color = Steel, fontSize = 10.sp)
+            Text(app.category, color = Orange, fontSize = 10.sp)
+            Text(app.safetyNote, color = Steel, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text(title, color = Orange, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun MetricLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Steel, fontSize = 11.sp)
+        Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
