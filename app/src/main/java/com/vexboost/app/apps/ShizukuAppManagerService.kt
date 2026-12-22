@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
  * Runs inside Shizuku's user-service process (normally shell UID).
  * No operation is invoked automatically; callers must request each action.
  */
+@Keep
 class ShizukuAppManagerService : IAppManager.Stub {
     @Keep
     constructor()
