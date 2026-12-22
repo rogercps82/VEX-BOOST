@@ -21,7 +21,7 @@ class ShizukuAppManagerConnection(private val context: Context) {
         .tag("vexboost-app-manager")
         .daemon(false)
         .debuggable(false)
-        .version(1)
+        .version(2)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -44,11 +44,19 @@ class ShizukuAppManagerConnection(private val context: Context) {
     fun inspect(packageName: String): String =
         requireNotNull(remote) { "Serviço ainda está conectando" }.inspectPackage(packageName)
 
-    fun uninstallSystemAppForUser(packageName: String): String =
-        requireNotNull(remote) { "Serviço ainda está conectando" }.uninstallSystemAppForUser(packageName)
+    fun uninstallSystemAppForUser(packageName: String): String {
+        val result = requireNotNull(remote) { "Serviço ainda está conectando" }
+            .uninstallSystemAppForUser(packageName)
+        AppOperationAudit.record(context, "UNINSTALL_USER_0", packageName, result)
+        return result
+    }
 
-    fun restoreSystemAppForUser(packageName: String): String =
-        requireNotNull(remote) { "Serviço ainda está conectando" }.restoreSystemAppForUser(packageName)
+    fun restoreSystemAppForUser(packageName: String): String {
+        val result = requireNotNull(remote) { "Serviço ainda está conectando" }
+            .restoreSystemAppForUser(packageName)
+        AppOperationAudit.record(context, "RESTORE_USER_0", packageName, result)
+        return result
+    }
 
     fun unbind() {
         remote = null
