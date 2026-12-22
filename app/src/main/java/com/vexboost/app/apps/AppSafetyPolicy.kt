@@ -1,5 +1,10 @@
 package com.vexboost.app.apps
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.Settings
+import android.telecom.TelecomManager
+
 enum class AppRisk {
     PROTECTED,
     REVIEW,
@@ -30,8 +35,43 @@ object AppSafetyPolicy {
         "com.google.android.apps.nexuslauncher"
     )
 
-    fun classify(packageName: String, isSystemApp: Boolean): AppRisk {
-        if (packageName in protectedPackages ||
+    fun dynamicallyProtectedPackages(context: Context): Set<String> {
+        val result = mutableSetOf<String>()
+        val pm = context.packageManager
+
+        runCatching {
+            val home = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME)
+            pm.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName?.let(result::add)
+        }
+
+        runCatching {
+            val dialer = context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+            if (!dialer.isNullOrBlank()) result.add(dialer)
+        }
+
+        runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                ?.substringBefore('/')?.takeIf { it.isNotBlank() }?.let(result::add)
+        }
+
+        runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                ?.split(':')
+                ?.mapNotNull { it.substringBefore('/').takeIf(String::isNotBlank) }
+                ?.let(result::addAll)
+        }
+
+        return result
+    }
+
+    fun classify(
+        packageName: String,
+        isSystemApp: Boolean,
+        dynamicallyProtected: Boolean = false
+    ): AppRisk {
+        if (dynamicallyProtected || packageName in protectedPackages ||
             packageName.startsWith("com.android.providers.") ||
             packageName.startsWith("com.android.server.") ||
             packageName.startsWith("com.google.android.permissioncontroller")
@@ -41,7 +81,7 @@ object AppSafetyPolicy {
     }
 
     fun explanation(risk: AppRisk): String = when (risk) {
-        AppRisk.PROTECTED -> "Protegido: componente essencial ou serviço crítico conhecido."
+        AppRisk.PROTECTED -> "Protegido: componente essencial, app padrão ou serviço crítico ativo."
         AppRisk.REVIEW -> "Atenção: pacote do sistema. Verificar dependências antes de qualquer ação."
         AppRisk.USER_APP -> "App do usuário. Ainda exige revisão e confirmação no Android."
     }
