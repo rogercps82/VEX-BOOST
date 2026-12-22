@@ -8,10 +8,11 @@ data class InstalledAppInfo(
     val label: String,
     val packageName: String,
     val isSystemApp: Boolean,
-    val isUpdatedSystemApp: Boolean
+    val isUpdatedSystemApp: Boolean,
+    val isDynamicallyProtected: Boolean = false
 ) {
     val risk: AppRisk
-        get() = AppSafetyPolicy.classify(packageName, isSystemApp)
+        get() = AppSafetyPolicy.classify(packageName, isSystemApp, isDynamicallyProtected)
 
     val category: String
         get() = when {
@@ -29,6 +30,7 @@ object InstalledAppsRepository {
     @Suppress("DEPRECATION")
     fun load(context: Context): List<InstalledAppInfo> {
         val pm = context.packageManager
+        val dynamicProtection = AppSafetyPolicy.dynamicallyProtectedPackages(context)
         return pm.getInstalledApplications(PackageManager.GET_META_DATA)
             .map { info ->
                 val system = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -38,7 +40,8 @@ object InstalledAppsRepository {
                         .getOrDefault(info.packageName),
                     packageName = info.packageName,
                     isSystemApp = system,
-                    isUpdatedSystemApp = updatedSystem
+                    isUpdatedSystemApp = updatedSystem,
+                    isDynamicallyProtected = info.packageName in dynamicProtection
                 )
             }
             .filterNot { it.packageName == context.packageName }
