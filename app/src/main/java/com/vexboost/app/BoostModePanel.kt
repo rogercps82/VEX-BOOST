@@ -20,9 +20,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val ModeOrange = Color(0xFFFF781F)
-private val ModeSteel = Color(0xFFB8C0C8)
-private val ModePanel = Color(0xFF171C20)
-private val ModeBlack = Color(0xFF090B0D)
+private val ModeSteel = Color(0xFFD0D7DC)
+private val ModePanel = Color(0xFF20282E)
+private val ModeBlack = Color(0xFF080B0D)
+private val ModeTitanium = Color(0xFF66737B)
+private val ModeCarbon = Color(0xFF11171B)
 
 private enum class BoostMode(val title: String, val subtitle: String, val icon: String) {
     PERFORMANCE("PERFORMANCE", "Prioriza resposta e fluidez", "⚡"),
@@ -43,14 +45,14 @@ fun BoostModePanel(isApplied: Boolean, operationStatus: String, onApply: (String
     val selectedLevel = BoostLevel.valueOf(selectedLevelName)
 
     SectionCard(title = "CENTRAL DE MODOS — HYBRID PERFORMANCE") {
-        Text("SELECIONE O COMPORTAMENTO DO VEX BOOST", color = ModeSteel, fontSize = 10.sp)
+        Text("SELECIONE O PROTOCOLO DE OPERAÇÃO", color = ModeSteel, fontSize = 10.sp)
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             BoostMode.values().forEach { mode ->
                 val chosen = selectedMode == mode
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .border(1.dp, if (chosen) ModeOrange else Color(0xFF3A4248), RoundedCornerShape(10.dp))
-                        .background(if (chosen) Color(0xFF292018) else ModePanel, RoundedCornerShape(10.dp))
+                        .border(1.dp, if (chosen) ModeOrange else Color(0xFF66737B), RoundedCornerShape(10.dp))
+                        .background(if (chosen) Color(0xFF354149) else ModePanel, RoundedCornerShape(10.dp))
                         .clickable {
                             selectedModeName = mode.name
                         }
@@ -69,7 +71,7 @@ fun BoostModePanel(isApplied: Boolean, operationStatus: String, onApply: (String
             }
         }
         Divider(color = Color(0xFF394148))
-        Text("INTENSIDADE DO PERFIL", color = ModeSteel, fontSize = 10.sp)
+        Text("NÍVEL DE POTÊNCIA DO PROTOCOLO", color = ModeSteel, fontSize = 10.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             BoostLevel.values().forEach { level ->
                 val chosen = selectedLevel == level
@@ -103,7 +105,7 @@ fun BoostModePanel(isApplied: Boolean, operationStatus: String, onApply: (String
                 onClick = { onApply(selectedMode.name, selectedLevel.name) },
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = ModeOrange, contentColor = ModeBlack)
-            ) { Text("APLICAR AJUSTE", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+            ) { Text("INICIAR PROTOCOLO", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
             OutlinedButton(onClick = onRestore, modifier = Modifier.weight(1f)) {
                 Text("RESTAURAR", fontSize = 10.sp)
             }
