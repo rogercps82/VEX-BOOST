@@ -36,10 +36,9 @@ private enum class BoostLevel(val title: String, val detail: String) {
 }
 
 @Composable
-fun BoostModePanel() {
+fun BoostModePanel(isApplied: Boolean, operationStatus: String, onApply: (String, String) -> Unit, onRestore: () -> Unit) {
     var selectedModeName by rememberSaveable { mutableStateOf(BoostMode.HYBRID.name) }
     var selectedLevelName by rememberSaveable { mutableStateOf(BoostLevel.BALANCED.name) }
-    var profileEnabled by rememberSaveable { mutableStateOf(false) }
     val selectedMode = BoostMode.valueOf(selectedModeName)
     val selectedLevel = BoostLevel.valueOf(selectedLevelName)
 
@@ -54,7 +53,6 @@ fun BoostModePanel() {
                         .background(if (chosen) Color(0xFF292018) else ModePanel, RoundedCornerShape(10.dp))
                         .clickable {
                             selectedModeName = mode.name
-                            profileEnabled = false
                         }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -66,7 +64,6 @@ fun BoostModePanel() {
                     }
                     RadioButton(selected = chosen, onClick = {
                         selectedModeName = mode.name
-                        profileEnabled = false
                     }, colors = RadioButtonDefaults.colors(selectedColor = ModeOrange))
                 }
             }
@@ -82,7 +79,6 @@ fun BoostModePanel() {
                         .background(if (chosen) Color(0xFF292018) else ModePanel, RoundedCornerShape(8.dp))
                         .clickable {
                             selectedLevelName = level.name
-                            profileEnabled = false
                         }
                         .padding(vertical = 10.dp, horizontal = 3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -93,16 +89,27 @@ fun BoostModePanel() {
             }
         }
         Text(selectedLevel.detail, color = ModeSteel, fontSize = 10.sp)
-        TransformerMechanism(profileEnabled, "${selectedMode.title} / ${selectedLevel.title}")
-        AnimatedContent(targetState = profileEnabled, label = "profileStatus") { enabled ->
+        TransformerMechanism(isApplied, "${selectedMode.title} / ${selectedLevel.title}")
+        AnimatedContent(targetState = isApplied, label = "profileStatus") { enabled ->
             Text(
-                if (enabled) "Animação mecânica ativa. O perfil ainda não aplica ajustes de desempenho ao Android." else "Escolha o modo e o nível para visualizar a sequência mecânica.",
+                if (enabled) "AJUSTE DO ANDROID APLICADO E CONFIRMADO PELO SHIZUKU." else "O mecanismo anima; o ajuste do Android só é aplicado ao pressionar o botão.",
                 color = if (enabled) ModeOrange else ModeSteel,
                 fontSize = 10.sp
             )
         }
+        Text(operationStatus, color = if (isApplied) ModeOrange else Color(0xFFFFC266), fontSize = 10.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { onApply(selectedMode.name, selectedLevel.name) },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = ModeOrange, contentColor = ModeBlack)
+            ) { Text("APLICAR AJUSTE", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+            OutlinedButton(onClick = onRestore, modifier = Modifier.weight(1f)) {
+                Text("RESTAURAR", fontSize = 10.sp)
+            }
+        }
         Text(
-            "ESTADO: esta etapa contém animação visual. Os ajustes reais do Android serão apresentados separadamente e só serão marcados como ativos após confirmação do Shizuku.",
+            "ESTE AJUSTE REAL controla somente as três escalas de animação do Android. Não altera frequência da CPU, RAM, temperatura nem encerra processos. O valor original é guardado para restauração.",
             color = Color(0xFFFFC266),
             fontSize = 10.sp
         )
