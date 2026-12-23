@@ -5,6 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -311,7 +313,7 @@ private fun DashboardScreen(
     onRestoreBoost: () -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Black).padding(16.dp),
+        modifier = Modifier.fillMaxSize().background(Black).verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("VEX BOOST", color = Orange, fontSize = 27.sp, fontWeight = FontWeight.Black)
@@ -346,7 +348,6 @@ private fun DashboardScreen(
             ) { Text("BLOATWARE HUNTER — INVENTÁRIO DE APPS") }
             Text("A lista identifica apps do sistema e do usuário. Não presume que apps pré-instalados sejam seguros para remover.", color = Steel, fontSize = 10.sp)
         }
-        Spacer(Modifier.weight(1f))
         Text("VEX BOOST não encerra processos nem remove aplicativos automaticamente.", color = Steel, fontSize = 10.sp)
     }
 }
