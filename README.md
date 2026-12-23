@@ -29,3 +29,13 @@ Nenhuma remoção ou alteração de sistema será executada sem confirmação ex
 - Isso não é backup dos dados privados do aplicativo. A cópia de dados privados de outros apps não é garantida sem root ou mecanismos específicos do próprio app.
 - A camada remota está preparada, mas as ações ainda não estão expostas na interface. Nenhuma remoção é executada automaticamente.
 - Apps comuns do usuário devem seguir o fluxo de desinstalação confirmado pelo Android; o executor Shizuku é restrito a pacotes de sistema.
+
+
+## Controles reais de execução em segundo plano (0.3.0)
+
+- Permite restringir ou restaurar, por seleção explícita, o AppOp `RUN_IN_BACKGROUND` de aplicativos instalados pelo usuário.
+- A operação usa Shizuku e `cmd appops`; o serviço bloqueia pacotes de sistema, launcher, discador padrão, teclado padrão, SMS padrão e serviços de acessibilidade ativos.
+- A restrição pode atrasar notificações, sincronizações e tarefas em segundo plano. Use apenas em apps que podem funcionar sem atividade contínua.
+- “Restaurar execução” redefine o AppOp para `default`; isso não recupera uma configuração personalizada anterior do AppOps. O histórico registra a tentativa e o resultado.
+- Esta operação não mata processos, não aumenta frequência da CPU e não altera limites térmicos. O modo de animações permanece separado.
+- Ainda não há otimização universal de CPU/RAM por Shizuku sem root: o Android não oferece uma API pública segura para isso. Nenhuma alteração é aplicada em lote sem seleção e confirmação.
