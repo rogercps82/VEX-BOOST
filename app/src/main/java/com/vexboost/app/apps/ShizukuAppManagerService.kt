@@ -2,7 +2,6 @@ package com.vexboost.app.apps
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.os.Build
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
@@ -85,17 +84,14 @@ class ShizukuAppManagerService : IAppManager.Stub {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
                 ?.split(':')?.map { it.substringBefore('/') } ?: emptyList()
         }.getOrDefault(emptyList())
-        val roleProtected = if (Build.VERSION.SDK_INT >= 29) runCatching {
-            val roles = context.getSystemService(android.app.role.RoleManager::class.java)
-            listOf(
-                android.app.role.RoleManager.ROLE_HOME,
-                android.app.role.RoleManager.ROLE_DIALER,
-                android.app.role.RoleManager.ROLE_SMS
-            ).flatMap { role -> roles?.getRoleHolders(role).orEmpty() }
-        }.getOrDefault(emptyList()) else emptyList()
+        // RoleManager.getRoleHolders() is hidden from the public Android SDK.
+        // Protect the default SMS app through the public Telephony API instead.
+        val defaultSms = runCatching {
+            android.provider.Telephony.Sms.getDefaultSmsPackage(context)
+        }.getOrNull()
 
         return packageName == home || packageName == dialer || packageName == ime ||
-            packageName in accessibility || packageName in roleProtected
+            packageName == defaultSms || packageName in accessibility
     }
 
     private fun runPackageCommand(vararg args: String): String = try {
