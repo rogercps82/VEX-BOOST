@@ -13,6 +13,8 @@ import rikka.shizuku.Shizuku
 class ShizukuAppManagerConnection(private val context: Context) {
     @Volatile
     private var remote: IAppManager? = null
+    @Volatile
+    private var isBound: Boolean = false
 
     private val args = Shizuku.UserServiceArgs(
         ComponentName(context.packageName, ShizukuAppManagerService::class.java.name)
@@ -26,19 +28,39 @@ class ShizukuAppManagerConnection(private val context: Context) {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             remote = IAppManager.Stub.asInterface(service)
+            isBound = true
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             remote = null
+            isBound = false
         }
     }
 
-    fun bind() {
+    @Synchronized fun bind() {
         check(Shizuku.pingBinder()) { "Shizuku não está conectado" }
         check(Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             "VEX BOOST ainda não recebeu autorização do Shizuku"
         }
-        Shizuku.bindUserService(args, connection)
+        if (!isBound) Shizuku.bindUserService(args, connection)
+    }
+
+    private fun connectedManager(): IAppManager {
+        remote?.let { return it }
+        bind()
+        repeat(80) {
+            remote?.let { return it }
+            Thread.sleep(100)
+        }
+        throw IllegalStateException("O serviço Shizuku não respondeu em 8 segundos")
+    }
+
+    fun readAnimationScales(): String = connectedManager().readAnimationScales()
+
+    fun writeAnimationScales(values: String): String {
+        val result = connectedManager().writeAnimationScales(values)
+        AppOperationAudit.record(context, "ANDROID_ANIMATION_SCALES", "global", result)
+        return result
     }
 
     fun inspect(packageName: String): String =
@@ -60,6 +82,7 @@ class ShizukuAppManagerConnection(private val context: Context) {
 
     fun unbind() {
         remote = null
+        isBound = false
         runCatching { Shizuku.unbindUserService(args, connection, true) }
     }
 }
