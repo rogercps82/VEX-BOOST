@@ -267,18 +267,43 @@ class MainActivity : ComponentActivity() {
             appOperationMessage.value = "Inicie e autorize o Shizuku antes desta operação."
             return
         }
-        appOperationMessage.value = "Processando ${packages.size} aplicativo(s) pelo Shizuku…"
+        appOperationMessage.value = "Lendo estado original e processando ${packages.size} aplicativo(s)…"
         lifecycleScope.launch(Dispatchers.IO) {
+            val prefs = getSharedPreferences("vex_boost_appops_originals", MODE_PRIVATE)
             val results = packages.map { pkg ->
-                pkg to runCatching { shizukuManager.setBackgroundRestriction(pkg, restricted) }
-                    .getOrElse { "ERROR: ${it.message ?: "falha"}" }
+                pkg to runCatching {
+                    val key = "run_in_background:$pkg"
+                    if (restricted) {
+                        // Preserve the first known state; never replace it with VEX BOOST's own "ignore".
+                        if (!prefs.contains(key)) {
+                            val before = shizukuManager.readBackgroundMode(pkg)
+                            check(before.startsWith("MODE:")) {
+                                "Estado original não pôde ser lido; nada foi alterado ($before)"
+                            }
+                            check(prefs.edit().putString(key, before.removePrefix("MODE:")).commit()) {
+                                "Não foi possível salvar o estado original; nada foi alterado"
+                            }
+                        }
+                        shizukuManager.setBackgroundMode(pkg, "ignore")
+                    } else {
+                        val original = prefs.getString(key, null)
+                            ?: error("Sem estado original salvo. Restauração automática bloqueada para não presumir 'default'.")
+                        val result = shizukuManager.setBackgroundMode(pkg, original)
+                        if (result.startsWith("SUCCESS_VERIFIED")) {
+                            check(prefs.edit().remove(key).commit()) {
+                                "Estado restaurado, mas não foi possível limpar o registro local"
+                            }
+                        }
+                        result
+                    }
+                }.getOrElse { "ERROR: ${it.message ?: "falha"}" }
             }
-            val success = results.count { it.second.startsWith("SUCCESS") }
-            val blocked = results.count { it.second.startsWith("BLOCKED") }
+            val success = results.count { it.second.startsWith("SUCCESS_VERIFIED") }
+            val blocked = results.count { it.second.contains("BLOCKED") }
             val failed = results.size - success - blocked
             val summary = results.joinToString("\n") { "${it.first}: ${it.second}" }
             withContext(Dispatchers.Main) {
-                appOperationMessage.value = "${if (restricted) "Restrição aplicada" else "Execução restaurada"}: $success sucesso(s), $blocked bloqueado(s), $failed falha(s).\n$summary"
+                appOperationMessage.value = "${if (restricted) "Restrição verificada" else "Restauração verificada"}: $success sucesso(s), $blocked bloqueado(s), $failed falha(s).\n$summary"
                 if (restricted) selectedPackages.value = selectedPackages.value - packages.toSet()
             }
         }
