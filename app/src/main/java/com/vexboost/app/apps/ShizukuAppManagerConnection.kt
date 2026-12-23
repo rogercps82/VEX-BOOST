@@ -73,6 +73,12 @@ class ShizukuAppManagerConnection(private val context: Context) {
         return result
     }
 
+    fun setBackgroundRestriction(packageName: String, restricted: Boolean): String {
+        val result = connectedManager().setBackgroundRestriction(packageName, restricted)
+        AppOperationAudit.record(context, if (restricted) "BACKGROUND_RESTRICT" else "BACKGROUND_RESTORE", packageName, result)
+        return result
+    }
+
     fun restoreSystemAppForUser(packageName: String): String {
         val result = requireNotNull(remote) { "Serviço ainda está conectando" }
             .restoreSystemAppForUser(packageName)
