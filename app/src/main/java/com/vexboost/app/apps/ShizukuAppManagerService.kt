@@ -65,6 +65,57 @@ class ShizukuAppManagerService : IAppManager.Stub {
         return runPackageCommand("install-existing", "--user", "0", packageName)
     }
 
+    /** Reads the exact current AppOps mode. "default" means no explicit override. */
+    override fun readBackgroundMode(packageName: String): String {
+        if (!isValidPackageName(packageName)) return "ERROR:INVALID_PACKAGE"
+        val appContext = serviceContext ?: return "ERROR:SERVICE_CONTEXT_UNAVAILABLE"
+        if (isProtected(packageName) || isDynamicallyProtected(appContext, packageName)) return "ERROR:BLOCKED_PROTECTED_PACKAGE"
+        val info = try {
+            appContext.packageManager.getApplicationInfo(packageName, 0)
+        } catch (_: Exception) {
+            return "ERROR:PACKAGE_NOT_INSTALLED"
+        }
+        if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0) return "ERROR:BLOCKED_SYSTEM_APP"
+        return readAppOpsMode(packageName)
+    }
+
+    /** Applies only an explicit, allow-listed AppOps mode and verifies it by reading back. */
+    override fun setBackgroundMode(packageName: String, mode: String): String {
+        if (!isValidPackageName(packageName)) return "ERROR:INVALID_PACKAGE"
+        if (mode !in setOf("allow", "ignore", "default", "foreground", "deny")) return "ERROR:INVALID_MODE"
+        val appContext = serviceContext ?: return "ERROR:SERVICE_CONTEXT_UNAVAILABLE"
+        if (isProtected(packageName) || isDynamicallyProtected(appContext, packageName)) return "ERROR:BLOCKED_PROTECTED_PACKAGE"
+        val info = try {
+            appContext.packageManager.getApplicationInfo(packageName, 0)
+        } catch (_: Exception) {
+            return "ERROR:PACKAGE_NOT_INSTALLED"
+        }
+        if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0) return "ERROR:BLOCKED_SYSTEM_APP"
+        val write = runAppOpsCommand("set", packageName, "RUN_IN_BACKGROUND", mode)
+        if (!write.startsWith("SUCCESS")) return write
+        val actual = readAppOpsMode(packageName)
+        return if (actual == "MODE:$mode") "SUCCESS_VERIFIED:$actual" else "FAILED:VERIFY expected=$mode actual=$actual"
+    }
+
+    private fun readAppOpsMode(packageName: String): String = try {
+        val process = ProcessBuilder("cmd", "appops", "get", packageName, "RUN_IN_BACKGROUND")
+            .redirectErrorStream(true).start()
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            "ERROR:TIMEOUT"
+        } else {
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (process.exitValue() != 0) "ERROR:$output"
+            else if (output.isBlank() || output.contains("No operations", ignoreCase = true)) "MODE:default"
+            else {
+                val match = Regex("RUN_IN_BACKGROUND\\s*:\\s*(allow|ignore|default|foreground|deny)", RegexOption.IGNORE_CASE).find(output)
+                match?.groupValues?.get(1)?.lowercase()?.let { "MODE:$it" } ?: "ERROR:UNRECOGNIZED_APP_OPS:$output"
+            }
+        }
+    } catch (error: Exception) {
+        "ERROR:${error.javaClass.simpleName}"
+    }
+
     /** Restricts background execution only for explicitly selected non-system apps. */
     override fun setBackgroundRestriction(packageName: String, restricted: Boolean): String {
         if (!isValidPackageName(packageName)) return "INVALID_PACKAGE"
