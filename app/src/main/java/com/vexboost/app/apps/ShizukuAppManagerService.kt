@@ -65,6 +65,21 @@ class ShizukuAppManagerService : IAppManager.Stub {
         return runPackageCommand("install-existing", "--user", "0", packageName)
     }
 
+    /** Restricts background execution only for explicitly selected non-system apps. */
+    override fun setBackgroundRestriction(packageName: String, restricted: Boolean): String {
+        if (!isValidPackageName(packageName)) return "INVALID_PACKAGE"
+        val appContext = serviceContext ?: return "SERVICE_CONTEXT_UNAVAILABLE"
+        if (isProtected(packageName) || isDynamicallyProtected(appContext, packageName)) return "BLOCKED_PROTECTED_PACKAGE"
+        val info = try {
+            appContext.packageManager.getApplicationInfo(packageName, 0)
+        } catch (_: Exception) {
+            return "PACKAGE_NOT_INSTALLED"
+        }
+        if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0) return "BLOCKED_SYSTEM_APP"
+        val mode = if (restricted) "ignore" else "default"
+        return runAppOpsCommand("set", packageName, "RUN_IN_BACKGROUND", mode)
+    }
+
     override fun readAnimationScales(): String {
         val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
         val values = keys.map { key ->
@@ -127,6 +142,22 @@ class ShizukuAppManagerService : IAppManager.Stub {
 
         return packageName == home || packageName == dialer || packageName == ime ||
             packageName == defaultSms || packageName in accessibility
+    }
+
+    private fun runAppOpsCommand(vararg args: String): String = try {
+        val process = ProcessBuilder(listOf("cmd", "appops") + args)
+            .redirectErrorStream(true)
+            .start()
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            "TIMEOUT"
+        } else {
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (process.exitValue() == 0) "SUCCESS: ${output.ifBlank { "appop atualizado" }}" else "FAILED: $output"
+        }
+    } catch (error: Exception) {
+        Log.e(TAG, "Background restriction failed", error)
+        "ERROR: ${error.javaClass.simpleName}"
     }
 
     private fun runPackageCommand(vararg args: String): String = try {
