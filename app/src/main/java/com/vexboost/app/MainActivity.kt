@@ -185,6 +185,12 @@ class MainActivity : ComponentActivity() {
             val prefs = getSharedPreferences("vex_boost_profiles", MODE_PRIVATE)
             try {
                 val original = shizukuManager.readAnimationScales()
+                check(!original.startsWith("ERROR:")) {
+                    "Não foi possível ler os valores originais do Android: $original"
+                }
+                check(original.split(",").size == 3) {
+                    "O Android retornou valores originais inválidos: $original"
+                }
                 if (!prefs.contains("original_animation_scales")) {
                     check(prefs.edit().putString("original_animation_scales", original).commit()) {
                         "Não foi possível guardar os valores originais."
