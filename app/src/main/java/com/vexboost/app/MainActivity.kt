@@ -27,6 +27,7 @@ import com.vexboost.app.monitoring.SystemMonitor
 import com.vexboost.app.monitoring.SystemSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
@@ -60,11 +61,25 @@ class MainActivity : ComponentActivity() {
     }
     private val permissionResult = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == SHIZUKU_REQUEST_CODE) {
-            shizukuAuthorized.value = grantResult == PackageManager.PERMISSION_GRANTED
-            shizukuMessage.value = if (shizukuAuthorized.value) {
-                "VEX BOOST autorizado pelo Shizuku"
+            // O resultado do diálogo é imediato; a consulta ao Binder confirma o estado persistido.
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                shizukuAuthorized.value = true
+                shizukuMessage.value = "Permissão concedida; confirmando com o Shizuku…"
+                lifecycleScope.launch {
+                    repeat(5) {
+                        delay(250)
+                        refreshShizukuState()
+                        if (shizukuAuthorized.value) return@launch
+                    }
+                    if (!shizukuAuthorized.value) {
+                        shizukuMessage.value = "O Shizuku informou concessão, mas a permissão ainda não foi confirmada. Confira VEX BOOST na lista de apps autorizados do Shizuku."
+                    }
+                }
             } else {
-                "Autorização não concedida"
+                refreshShizukuState()
+                if (!shizukuAuthorized.value) {
+                    shizukuMessage.value = "O Shizuku não concedeu a permissão ao VEX BOOST."
+                }
             }
         }
     }
@@ -147,10 +162,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         runCatching {
+            refreshShizukuState()
             if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
                 shizukuAuthorized.value = true
                 shizukuMessage.value = "VEX BOOST já está autorizado"
             } else {
+                shizukuMessage.value = "Aguardando confirmação de autorização do Shizuku…"
                 Shizuku.requestPermission(SHIZUKU_REQUEST_CODE)
             }
         }.onFailure {
