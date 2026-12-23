@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
         Shizuku.addBinderReceivedListenerSticky(binderReceived)
         Shizuku.addBinderDeadListener(binderDead)
         Shizuku.addRequestPermissionResultListener(permissionResult)
+        boostSystemApplied.value = getSharedPreferences("vex_boost_profiles", MODE_PRIVATE).contains("original_animation_scales")
+        if (boostSystemApplied.value) boostOperationStatus.value = "Há um ajuste de animações ativo. Use RESTAURAR para recuperar os valores originais."
         refreshShizukuState()
         refreshDiagnostics()
         setContent {
