@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.vexboost.app.apps.InstalledAppInfo
+import com.vexboost.app.apps.ShizukuAppManagerConnection
 import com.vexboost.app.apps.InstalledAppsRepository
 import com.vexboost.app.monitoring.SystemMonitor
 import com.vexboost.app.monitoring.SystemSnapshot
@@ -44,6 +45,9 @@ class MainActivity : ComponentActivity() {
     private val loadError = mutableStateOf<String?>(null)
     private val selectedPackages = mutableStateOf<Set<String>>(emptySet())
     private val showSelectionReview = mutableStateOf(false)
+    private val boostSystemApplied = mutableStateOf(false)
+    private val boostOperationStatus = mutableStateOf("Nenhum ajuste aplicado nesta sessão.")
+    private val shizukuManager by lazy { ShizukuAppManagerConnection(this) }
 
     private val binderReceived = Shizuku.OnBinderReceivedListener { refreshShizukuState() }
     private val binderDead = Shizuku.OnBinderDeadListener {
@@ -81,6 +85,8 @@ class MainActivity : ComponentActivity() {
                 loadError = loadError.value,
                 selectedPackages = selectedPackages.value,
                 showSelectionReview = showSelectionReview.value,
+                boostSystemApplied = boostSystemApplied.value,
+                boostOperationStatus = boostOperationStatus.value,
                 onRequestShizuku = ::requestShizukuPermission,
                 onRefresh = ::refreshDiagnostics,
                 onOpenApps = ::loadApps,
@@ -89,6 +95,8 @@ class MainActivity : ComponentActivity() {
                 },
                 onReviewSelection = { showSelectionReview.value = true },
                 onDismissReview = { showSelectionReview.value = false },
+                onApplyBoost = ::applyBoostProfile,
+                onRestoreBoost = ::restoreBoostProfile,
                 onBack = { currentScreen.value = "home" }
             )
         }
@@ -143,6 +151,87 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun applyBoostProfile(mode: String, level: String) {
+        if (!shizukuConnected.value || !shizukuAuthorized.value) {
+            boostOperationStatus.value = "Inicie e autorize o Shizuku para aplicar o ajuste."
+            return
+        }
+        boostOperationStatus.value = "Conectando ao serviço Shizuku…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            val prefs = getSharedPreferences("vex_boost_profiles", MODE_PRIVATE)
+            try {
+                val original = shizukuManager.readAnimationScales()
+                if (!prefs.contains("original_animation_scales")) {
+                    check(prefs.edit().putString("original_animation_scales", original).commit()) {
+                        "Não foi possível guardar os valores originais."
+                    }
+                }
+                val modeBase = when (mode) {
+                    "PERFORMANCE" -> 0.5f
+                    "BATTERY" -> 0.75f
+                    else -> 1.0f
+                }
+                val levelFactor = when (level) {
+                    "MODERATE" -> 0.5f
+                    "EXTREME" -> 0.0f
+                    else -> 1.0f
+                }
+                val scale = modeBase * levelFactor
+                val value = "$scale,$scale,$scale"
+                val result = shizukuManager.writeAnimationScales(value)
+                if (result.startsWith("SUCCESS")) {
+                    withContext(Dispatchers.Main) {
+                        boostSystemApplied.value = true
+                        boostOperationStatus.value = "CONFIRMADO: escalas do Android = $value. Apenas animações da interface foram ajustadas."
+                    }
+                } else {
+                    shizukuManager.writeAnimationScales(original)
+                    withContext(Dispatchers.Main) {
+                        boostSystemApplied.value = false
+                        boostOperationStatus.value = "Falha ao aplicar. Os valores anteriores foram restaurados: $result"
+                    }
+                }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    boostSystemApplied.value = false
+                    boostOperationStatus.value = "Não aplicado: ${error.message ?: "falha de conexão Shizuku"}"
+                }
+            }
+        }
+    }
+
+    private fun restoreBoostProfile() {
+        val prefs = getSharedPreferences("vex_boost_profiles", MODE_PRIVATE)
+        val original = prefs.getString("original_animation_scales", null)
+        if (original == null) {
+            boostOperationStatus.value = "Não há valores originais salvos para restaurar."
+            return
+        }
+        if (!shizukuConnected.value || !shizukuAuthorized.value) {
+            boostOperationStatus.value = "Conecte e autorize o Shizuku para restaurar."
+            return
+        }
+        boostOperationStatus.value = "Restaurando valores originais…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val result = shizukuManager.writeAnimationScales(original)
+                withContext(Dispatchers.Main) {
+                    if (result.startsWith("SUCCESS")) {
+                        prefs.edit().remove("original_animation_scales").apply()
+                        boostSystemApplied.value = false
+                        boostOperationStatus.value = "RESTAURADO: valores originais do Android ($original)."
+                    } else {
+                        boostOperationStatus.value = "Restauração não confirmada: $result"
+                    }
+                }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    boostOperationStatus.value = "Falha ao restaurar: ${error.message ?: "erro desconhecido"}"
+                }
+            }
+        }
+    }
+
     private fun refreshDiagnostics() {
         lifecycleScope.launch {
             snapshot.value = runCatching { SystemMonitor.read(this@MainActivity) }.getOrNull()
@@ -180,12 +269,16 @@ private fun VexBoostScreen(
     loadError: String?,
     selectedPackages: Set<String>,
     showSelectionReview: Boolean,
+    boostSystemApplied: Boolean,
+    boostOperationStatus: String,
     onRequestShizuku: () -> Unit,
     onRefresh: () -> Unit,
     onOpenApps: () -> Unit,
     onToggleSelection: (String, Boolean) -> Unit,
     onReviewSelection: () -> Unit,
     onDismissReview: () -> Unit,
+    onApplyBoost: (String, String) -> Unit,
+    onRestoreBoost: () -> Unit,
     onBack: () -> Unit
 ) {
     MaterialTheme(colorScheme = darkColorScheme(
@@ -197,7 +290,7 @@ private fun VexBoostScreen(
         } else {
             DashboardScreen(
                 shizukuConnected, shizukuAuthorized, shizukuMessage,
-                snapshot, onRequestShizuku, onRefresh, onOpenApps
+                snapshot, boostSystemApplied, boostOperationStatus, onRequestShizuku, onRefresh, onOpenApps, onApplyBoost, onRestoreBoost
             )
         }
     }
@@ -209,9 +302,13 @@ private fun DashboardScreen(
     shizukuAuthorized: Boolean,
     shizukuMessage: String,
     snapshot: SystemSnapshot?,
+    boostSystemApplied: Boolean,
+    boostOperationStatus: String,
     onRequestShizuku: () -> Unit,
     onRefresh: () -> Unit,
-    onOpenApps: () -> Unit
+    onOpenApps: () -> Unit,
+    onApplyBoost: (String, String) -> Unit,
+    onRestoreBoost: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxSize().background(Black).padding(16.dp),
@@ -219,7 +316,7 @@ private fun DashboardScreen(
     ) {
         Text("VEX BOOST", color = Orange, fontSize = 27.sp, fontWeight = FontWeight.Black)
         Text("HYBRID PERFORMANCE  /  MOTO E20", color = Steel, fontSize = 10.sp)
-        BoostModePanel()
+        BoostModePanel(boostSystemApplied, boostOperationStatus, onApplyBoost, onRestoreBoost)
         SectionCard("DIAGNÓSTICO EM TEMPO REAL") {
             MetricLine("CPU", snapshot?.cpuPercent?.let { "$it%" } ?: "Indisponível")
             MetricLine("RAM", snapshot?.let { "${it.ramUsedMb} / ${it.ramTotalMb} MB" } ?: "Lendo…")
