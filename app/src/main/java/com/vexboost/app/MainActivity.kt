@@ -219,6 +219,7 @@ private fun DashboardScreen(
     ) {
         Text("VEX BOOST", color = Orange, fontSize = 27.sp, fontWeight = FontWeight.Black)
         Text("HYBRID PERFORMANCE  /  MOTO E20", color = Steel, fontSize = 10.sp)
+        BoostModePanel()
         SectionCard("DIAGNÓSTICO EM TEMPO REAL") {
             MetricLine("CPU", snapshot?.cpuPercent?.let { "$it%" } ?: "Indisponível")
             MetricLine("RAM", snapshot?.let { "${it.ramUsedMb} / ${it.ramTotalMb} MB" } ?: "Lendo…")
