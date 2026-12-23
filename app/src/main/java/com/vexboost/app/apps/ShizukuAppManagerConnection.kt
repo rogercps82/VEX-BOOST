@@ -23,7 +23,7 @@ class ShizukuAppManagerConnection(private val context: Context) {
         .tag("vexboost-app-manager")
         .daemon(false)
         .debuggable(false)
-        .version(3)
+        .version(4)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -70,6 +70,21 @@ class ShizukuAppManagerConnection(private val context: Context) {
         val result = requireNotNull(remote) { "Serviço ainda está conectando" }
             .uninstallSystemAppForUser(packageName)
         AppOperationAudit.record(context, "UNINSTALL_USER_0", packageName, result)
+        return result
+    }
+
+    fun readBackgroundMode(packageName: String): String =
+        connectedManager().readBackgroundMode(packageName)
+
+    fun setBackgroundMode(packageName: String, mode: String): String {
+        val result = connectedManager().setBackgroundMode(packageName, mode)
+        AppOperationAudit.record(context, "BACKGROUND_MODE_SET:$mode", packageName, result)
+        return result
+    }
+
+    fun setBackgroundRestriction(packageName: String, restricted: Boolean): String {
+        val result = connectedManager().setBackgroundRestriction(packageName, restricted)
+        AppOperationAudit.record(context, if (restricted) "BACKGROUND_RESTRICT" else "BACKGROUND_RESTORE", packageName, result)
         return result
     }
 

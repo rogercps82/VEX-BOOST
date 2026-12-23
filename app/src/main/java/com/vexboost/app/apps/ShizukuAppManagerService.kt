@@ -65,10 +65,81 @@ class ShizukuAppManagerService : IAppManager.Stub {
         return runPackageCommand("install-existing", "--user", "0", packageName)
     }
 
+    /** Reads the exact current AppOps mode. "default" means no explicit override. */
+    override fun readBackgroundMode(packageName: String): String {
+        if (!isValidPackageName(packageName)) return "ERROR:INVALID_PACKAGE"
+        val appContext = serviceContext ?: return "ERROR:SERVICE_CONTEXT_UNAVAILABLE"
+        if (isProtected(packageName) || isDynamicallyProtected(appContext, packageName)) return "ERROR:BLOCKED_PROTECTED_PACKAGE"
+        val info = try {
+            appContext.packageManager.getApplicationInfo(packageName, 0)
+        } catch (_: Exception) {
+            return "ERROR:PACKAGE_NOT_INSTALLED"
+        }
+        if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0) return "ERROR:BLOCKED_SYSTEM_APP"
+        return readAppOpsMode(packageName)
+    }
+
+    /** Applies only an explicit, allow-listed AppOps mode and verifies it by reading back. */
+    override fun setBackgroundMode(packageName: String, mode: String): String {
+        if (!isValidPackageName(packageName)) return "ERROR:INVALID_PACKAGE"
+        if (mode !in setOf("allow", "ignore", "default", "foreground", "deny")) return "ERROR:INVALID_MODE"
+        val appContext = serviceContext ?: return "ERROR:SERVICE_CONTEXT_UNAVAILABLE"
+        if (isProtected(packageName) || isDynamicallyProtected(appContext, packageName)) return "ERROR:BLOCKED_PROTECTED_PACKAGE"
+        val info = try {
+            appContext.packageManager.getApplicationInfo(packageName, 0)
+        } catch (_: Exception) {
+            return "ERROR:PACKAGE_NOT_INSTALLED"
+        }
+        if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0) return "ERROR:BLOCKED_SYSTEM_APP"
+        val write = runAppOpsCommand("set", packageName, "RUN_IN_BACKGROUND", mode)
+        if (!write.startsWith("SUCCESS")) return write
+        val actual = readAppOpsMode(packageName)
+        return if (actual == "MODE:$mode") "SUCCESS_VERIFIED:$actual" else "FAILED:VERIFY expected=$mode actual=$actual"
+    }
+
+    private fun readAppOpsMode(packageName: String): String = try {
+        val process = ProcessBuilder("cmd", "appops", "get", packageName, "RUN_IN_BACKGROUND")
+            .redirectErrorStream(true).start()
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            "ERROR:TIMEOUT"
+        } else {
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (process.exitValue() != 0) "ERROR:$output"
+            else if (output.isBlank() || output.contains("No operations", ignoreCase = true)) "MODE:default"
+            else {
+                val match = Regex("RUN_IN_BACKGROUND\\s*:\\s*(allow|ignore|default|foreground|deny)", RegexOption.IGNORE_CASE).find(output)
+                match?.groupValues?.get(1)?.lowercase()?.let { "MODE:$it" } ?: "ERROR:UNRECOGNIZED_APP_OPS:$output"
+            }
+        }
+    } catch (error: Exception) {
+        "ERROR:${error.javaClass.simpleName}"
+    }
+
+    /** Restricts background execution only for explicitly selected non-system apps. */
+    override fun setBackgroundRestriction(packageName: String, restricted: Boolean): String {
+        if (!isValidPackageName(packageName)) return "INVALID_PACKAGE"
+        val appContext = serviceContext ?: return "SERVICE_CONTEXT_UNAVAILABLE"
+        if (isProtected(packageName) || isDynamicallyProtected(appContext, packageName)) return "BLOCKED_PROTECTED_PACKAGE"
+        val info = try {
+            appContext.packageManager.getApplicationInfo(packageName, 0)
+        } catch (_: Exception) {
+            return "PACKAGE_NOT_INSTALLED"
+        }
+        if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0) return "BLOCKED_SYSTEM_APP"
+        val mode = if (restricted) "ignore" else "default"
+        return runAppOpsCommand("set", packageName, "RUN_IN_BACKGROUND", mode)
+    }
+
     override fun readAnimationScales(): String {
         val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
         val values = keys.map { key ->
-            runSettingCommand("get", "global", key).takeIf { it != "null" && it != "ERROR" } ?: "1.0"
+            val value = runSettingCommand("get", "global", key)
+            val parsed = value.toFloatOrNull()
+            if (parsed == null || !parsed.isFinite() || parsed < 0f || parsed > 10f) {
+                return "ERROR: não foi possível ler a escala $key (resposta: $value)"
+            }
+            parsed
         }
         return values.joinToString(",")
     }
@@ -82,7 +153,14 @@ class ShizukuAppManagerService : IAppManager.Stub {
         val results = keys.zip(parsed).map { (key, value) ->
             runSettingCommand("put", "global", key, value.toString())
         }
-        return if (results.all { it == "OK" }) "SUCCESS: ${parsed.joinToString(",")}" else "FAILED: ${results.joinToString(";")}"
+        if (results.any { it != "OK" }) return "FAILED: gravação não confirmada: ${results.joinToString(";")}"
+        val readBack = readAnimationScales()
+        if (readBack.startsWith("ERROR:")) return "FAILED: gravado, mas leitura de confirmação falhou: $readBack"
+        val actual = readBack.split(",").mapNotNull { it.toFloatOrNull() }
+        if (actual.size != 3 || actual.zip(parsed).any { (got, expected) -> kotlin.math.abs(got - expected) > 0.01f }) {
+            return "FAILED: valores lidos após gravação diferem do solicitado (lido: $readBack)"
+        }
+        return "SUCCESS_VERIFIED: $readBack"
     }
 
     private fun runSettingCommand(vararg args: String): String = try {
@@ -127,6 +205,22 @@ class ShizukuAppManagerService : IAppManager.Stub {
 
         return packageName == home || packageName == dialer || packageName == ime ||
             packageName == defaultSms || packageName in accessibility
+    }
+
+    private fun runAppOpsCommand(vararg args: String): String = try {
+        val process = ProcessBuilder(listOf("cmd", "appops") + args)
+            .redirectErrorStream(true)
+            .start()
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            "TIMEOUT"
+        } else {
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (process.exitValue() == 0) "SUCCESS: ${output.ifBlank { "appop atualizado" }}" else "FAILED: $output"
+        }
+    } catch (error: Exception) {
+        Log.e(TAG, "Background restriction failed", error)
+        "ERROR: ${error.javaClass.simpleName}"
     }
 
     private fun runPackageCommand(vararg args: String): String = try {

@@ -27,6 +27,7 @@ import com.vexboost.app.monitoring.SystemMonitor
 import com.vexboost.app.monitoring.SystemSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private val loadError = mutableStateOf<String?>(null)
     private val selectedPackages = mutableStateOf<Set<String>>(emptySet())
     private val showSelectionReview = mutableStateOf(false)
+    private val appOperationMessage = mutableStateOf("Selecione apps que podem ficar sem execução em segundo plano.")
     private val boostSystemApplied = mutableStateOf(false)
     private val boostOperationStatus = mutableStateOf("Nenhum ajuste aplicado nesta sessão.")
     private val shizukuManager by lazy { ShizukuAppManagerConnection(this) }
@@ -59,11 +61,25 @@ class MainActivity : ComponentActivity() {
     }
     private val permissionResult = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == SHIZUKU_REQUEST_CODE) {
-            shizukuAuthorized.value = grantResult == PackageManager.PERMISSION_GRANTED
-            shizukuMessage.value = if (shizukuAuthorized.value) {
-                "VEX BOOST autorizado pelo Shizuku"
+            // O resultado do diálogo é imediato; a consulta ao Binder confirma o estado persistido.
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                shizukuAuthorized.value = true
+                shizukuMessage.value = "Permissão concedida; confirmando com o Shizuku…"
+                lifecycleScope.launch {
+                    repeat(5) {
+                        delay(250)
+                        refreshShizukuState()
+                        if (shizukuAuthorized.value) return@launch
+                    }
+                    if (!shizukuAuthorized.value) {
+                        shizukuMessage.value = "O Shizuku informou concessão, mas a permissão ainda não foi confirmada. Confira VEX BOOST na lista de apps autorizados do Shizuku."
+                    }
+                }
             } else {
-                "Autorização não concedida"
+                refreshShizukuState()
+                if (!shizukuAuthorized.value) {
+                    shizukuMessage.value = "O Shizuku não concedeu a permissão ao VEX BOOST."
+                }
             }
         }
     }
@@ -89,6 +105,7 @@ class MainActivity : ComponentActivity() {
                 loadError = loadError.value,
                 selectedPackages = selectedPackages.value,
                 showSelectionReview = showSelectionReview.value,
+                appOperationMessage = appOperationMessage.value,
                 boostSystemApplied = boostSystemApplied.value,
                 boostOperationStatus = boostOperationStatus.value,
                 onRequestShizuku = ::requestShizukuPermission,
@@ -99,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onReviewSelection = { showSelectionReview.value = true },
                 onDismissReview = { showSelectionReview.value = false },
+                onApplyBackgroundRestriction = ::applyBackgroundRestriction,
                 onApplyBoost = ::applyBoostProfile,
                 onRestoreBoost = ::restoreBoostProfile,
                 onBack = { currentScreen.value = "home" }
@@ -144,10 +162,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         runCatching {
+            refreshShizukuState()
             if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
                 shizukuAuthorized.value = true
                 shizukuMessage.value = "VEX BOOST já está autorizado"
             } else {
+                shizukuMessage.value = "Aguardando confirmação de autorização do Shizuku…"
                 Shizuku.requestPermission(SHIZUKU_REQUEST_CODE)
             }
         }.onFailure {
@@ -165,6 +185,12 @@ class MainActivity : ComponentActivity() {
             val prefs = getSharedPreferences("vex_boost_profiles", MODE_PRIVATE)
             try {
                 val original = shizukuManager.readAnimationScales()
+                check(!original.startsWith("ERROR:")) {
+                    "Não foi possível ler os valores originais do Android: $original"
+                }
+                check(original.split(",").size == 3) {
+                    "O Android retornou valores originais inválidos: $original"
+                }
                 if (!prefs.contains("original_animation_scales")) {
                     check(prefs.edit().putString("original_animation_scales", original).commit()) {
                         "Não foi possível guardar os valores originais."
@@ -236,6 +262,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun applyBackgroundRestriction(packages: List<String>, restricted: Boolean) {
+        if (!shizukuConnected.value || !shizukuAuthorized.value) {
+            appOperationMessage.value = "Inicie e autorize o Shizuku antes desta operação."
+            return
+        }
+        appOperationMessage.value = "Lendo estado original e processando ${packages.size} aplicativo(s)…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            val prefs = getSharedPreferences("vex_boost_appops_originals", MODE_PRIVATE)
+            val results = packages.map { pkg ->
+                pkg to runCatching {
+                    val key = "run_in_background:$pkg"
+                    if (restricted) {
+                        // Preserve the first known state; never replace it with VEX BOOST's own "ignore".
+                        if (!prefs.contains(key)) {
+                            val before = shizukuManager.readBackgroundMode(pkg)
+                            check(before.startsWith("MODE:")) {
+                                "Estado original não pôde ser lido; nada foi alterado ($before)"
+                            }
+                            check(prefs.edit().putString(key, before.removePrefix("MODE:")).commit()) {
+                                "Não foi possível salvar o estado original; nada foi alterado"
+                            }
+                        }
+                        shizukuManager.setBackgroundMode(pkg, "ignore")
+                    } else {
+                        val original = prefs.getString(key, null)
+                            ?: error("Sem estado original salvo. Restauração automática bloqueada para não presumir 'default'.")
+                        val result = shizukuManager.setBackgroundMode(pkg, original)
+                        if (result.startsWith("SUCCESS_VERIFIED")) {
+                            check(prefs.edit().remove(key).commit()) {
+                                "Estado restaurado, mas não foi possível limpar o registro local"
+                            }
+                        }
+                        result
+                    }
+                }.getOrElse { "ERROR: ${it.message ?: "falha"}" }
+            }
+            val success = results.count { it.second.startsWith("SUCCESS_VERIFIED") }
+            val blocked = results.count { it.second.contains("BLOCKED") }
+            val failed = results.size - success - blocked
+            val summary = results.joinToString("\n") { "${it.first}: ${it.second}" }
+            withContext(Dispatchers.Main) {
+                appOperationMessage.value = "${if (restricted) "Restrição verificada" else "Restauração verificada"}: $success sucesso(s), $blocked bloqueado(s), $failed falha(s).\n$summary"
+                if (restricted) selectedPackages.value = selectedPackages.value - packages.toSet()
+            }
+        }
+    }
+
     private fun refreshDiagnostics() {
         lifecycleScope.launch {
             snapshot.value = runCatching { SystemMonitor.read(this@MainActivity) }.getOrNull()
@@ -273,6 +346,7 @@ private fun VexBoostScreen(
     loadError: String?,
     selectedPackages: Set<String>,
     showSelectionReview: Boolean,
+    appOperationMessage: String,
     boostSystemApplied: Boolean,
     boostOperationStatus: String,
     onRequestShizuku: () -> Unit,
@@ -281,6 +355,7 @@ private fun VexBoostScreen(
     onToggleSelection: (String, Boolean) -> Unit,
     onReviewSelection: () -> Unit,
     onDismissReview: () -> Unit,
+    onApplyBackgroundRestriction: (List<String>, Boolean) -> Unit,
     onApplyBoost: (String, String) -> Unit,
     onRestoreBoost: () -> Unit,
     onBack: () -> Unit
@@ -290,7 +365,7 @@ private fun VexBoostScreen(
         onBackground = Color.White, onSurface = Color.White
     )) {
         if (currentScreen == "apps") {
-            AppsScreen(apps, isLoadingApps, loadError, selectedPackages, showSelectionReview, onToggleSelection, onReviewSelection, onDismissReview, onBack)
+            AppsScreen(apps, isLoadingApps, loadError, selectedPackages, showSelectionReview, appOperationMessage, onToggleSelection, onReviewSelection, onDismissReview, onApplyBackgroundRestriction, onBack)
         } else {
             DashboardScreen(
                 shizukuConnected, shizukuAuthorized, shizukuMessage,
@@ -361,9 +436,11 @@ private fun AppsScreen(
     error: String?,
     selectedPackages: Set<String>,
     showSelectionReview: Boolean,
+    appOperationMessage: String,
     onToggleSelection: (String, Boolean) -> Unit,
     onReviewSelection: () -> Unit,
     onDismissReview: () -> Unit,
+    onApplyBackgroundRestriction: (List<String>, Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().background(Black).padding(16.dp)) {
@@ -373,6 +450,7 @@ private fun AppsScreen(
             Text("BLOATWARE HUNTER", color = Orange, fontWeight = FontWeight.Black, fontSize = 18.sp)
         }
         Text("${apps.size} aplicativos identificados", color = Steel, fontSize = 11.sp)
+        Text(appOperationMessage, color = Color(0xFFFFC266), fontSize = 10.sp)
         Text("Verde: app do usuário. Amarelo: sistema que exige análise. Vermelho: componente protegido.", color = Steel, fontSize = 10.sp)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${selectedPackages.size} selecionado(s)", color = Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -396,10 +474,16 @@ private fun AppsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${selected.size} pacote(s) selecionado(s).")
                     selected.forEach { Text("• ${it.label} — ${it.category}", fontSize = 12.sp) }
-                    Text("Esta etapa apenas revisa a lista. Nenhum pacote será removido. A remoção de apps do sistema exige executor Shizuku dedicado, proteção contra dependências e confirmação final.", fontSize = 11.sp)
+                    Text("A restrição reduz a execução em segundo plano e pode atrasar notificações, sincronização e alarmes. Só é permitida para apps do usuário; apps de sistema e componentes protegidos são bloqueados. É reversível.", fontSize = 11.sp)
                 }
             },
-            confirmButton = { TextButton(onClick = onDismissReview) { Text("ENTENDI") } },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { onApplyBackgroundRestriction(selected.map { it.packageName }, true) }) { Text("RESTRINGIR EM SEGUNDO PLANO") }
+                    TextButton(onClick = { onApplyBackgroundRestriction(selected.map { it.packageName }, false) }) { Text("RESTAURAR EXECUÇÃO") }
+                    TextButton(onClick = onDismissReview) { Text("FECHAR") }
+                }
+            },
             containerColor = Panel,
             titleContentColor = Orange,
             textContentColor = Color.White
