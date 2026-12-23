@@ -23,7 +23,7 @@ class ShizukuAppManagerConnection(private val context: Context) {
         .tag("vexboost-app-manager")
         .daemon(false)
         .debuggable(false)
-        .version(3)
+        .version(4)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
