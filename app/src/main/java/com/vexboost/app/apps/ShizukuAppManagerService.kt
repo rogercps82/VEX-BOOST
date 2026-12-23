@@ -65,6 +65,41 @@ class ShizukuAppManagerService : IAppManager.Stub {
         return runPackageCommand("install-existing", "--user", "0", packageName)
     }
 
+    override fun readAnimationScales(): String {
+        val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+        val values = keys.map { key ->
+            runSettingCommand("get", "global", key).takeIf { it != "null" && it != "ERROR" } ?: "1.0"
+        }
+        return values.joinToString(",")
+    }
+
+    override fun writeAnimationScales(values: String): String {
+        val parts = values.split(",")
+        if (parts.size != 3) return "INVALID_SCALE_SET"
+        val parsed = parts.map { it.toFloatOrNull() ?: return "INVALID_SCALE_VALUE" }
+        if (parsed.any { !it.isFinite() || it < 0f || it > 10f }) return "SCALE_OUT_OF_RANGE"
+        val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+        val results = keys.zip(parsed).map { (key, value) ->
+            runSettingCommand("put", "global", key, value.toString())
+        }
+        return if (results.all { it == "OK" }) "SUCCESS: ${parsed.joinToString(",")}" else "FAILED: ${results.joinToString(";")}"
+    }
+
+    private fun runSettingCommand(vararg args: String): String = try {
+        val process = ProcessBuilder(listOf("settings") + args)
+            .redirectErrorStream(true)
+            .start()
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            "TIMEOUT"
+        } else {
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (process.exitValue() == 0) output.ifBlank { "OK" } else "ERROR"
+        }
+    } catch (_: Exception) {
+        "ERROR"
+    }
+
     private fun isDynamicallyProtected(context: Context, packageName: String): Boolean {
         val pm = context.packageManager
         val home = runCatching {
