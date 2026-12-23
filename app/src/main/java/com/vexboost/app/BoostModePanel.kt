@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,11 +42,6 @@ fun BoostModePanel() {
     var profileEnabled by rememberSaveable { mutableStateOf(false) }
     val selectedMode = BoostMode.valueOf(selectedModeName)
     val selectedLevel = BoostLevel.valueOf(selectedLevelName)
-    val rotation by animateFloatAsState(
-        targetValue = if (profileEnabled) 90f else 0f,
-        animationSpec = tween(650, easing = FastOutSlowInEasing),
-        label = "mechanicalRotation"
-    )
 
     SectionCard(title = "CENTRAL DE MODOS — HYBRID PERFORMANCE") {
         Text("SELECIONE O COMPORTAMENTO DO VEX BOOST", color = ModeSteel, fontSize = 10.sp)
@@ -99,32 +93,16 @@ fun BoostModePanel() {
             }
         }
         Text(selectedLevel.detail, color = ModeSteel, fontSize = 10.sp)
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                "⚙",
-                color = ModeOrange,
-                fontSize = 28.sp,
-                modifier = Modifier.rotate(rotation).padding(end = 10.dp)
-            )
-            Column(Modifier.weight(1f)) {
-                Text(if (profileEnabled) "PERFIL SELECIONADO" else "PERFIL PRONTO PARA ATIVAÇÃO", color = if (profileEnabled) ModeOrange else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text("${selectedMode.title} / ${selectedLevel.title}", color = ModeSteel, fontSize = 10.sp)
-            }
-            Switch(
-                checked = profileEnabled,
-                onCheckedChange = { profileEnabled = it },
-                colors = SwitchDefaults.colors(checkedThumbColor = ModeOrange, checkedTrackColor = Color(0xFF70401F))
-            )
-        }
+        TransformerMechanism(profileEnabled, "${selectedMode.title} / ${selectedLevel.title}")
         AnimatedContent(targetState = profileEnabled, label = "profileStatus") { enabled ->
             Text(
-                if (enabled) "Perfil selecionado nesta sessão. As otimizações do sistema ainda não foram aplicadas." else "Escolha o modo e o nível; ative para manter o perfil selecionado.",
+                if (enabled) "Animação mecânica ativa. O perfil ainda não aplica ajustes de desempenho ao Android." else "Escolha o modo e o nível para visualizar a sequência mecânica.",
                 color = if (enabled) ModeOrange else ModeSteel,
                 fontSize = 10.sp
             )
         }
         Text(
-            "SEGURANÇA: esta seleção ainda não altera CPU, processos, temperatura ou configurações do Android. Nenhuma otimização é aplicada sem implementação e validação específicas.",
+            "ESTADO: esta etapa contém animação visual. Os ajustes reais do Android serão apresentados separadamente e só serão marcados como ativos após confirmação do Shizuku.",
             color = Color(0xFFFFC266),
             fontSize = 10.sp
         )
