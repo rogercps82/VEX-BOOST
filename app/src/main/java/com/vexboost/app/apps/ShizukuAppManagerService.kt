@@ -83,7 +83,12 @@ class ShizukuAppManagerService : IAppManager.Stub {
     override fun readAnimationScales(): String {
         val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
         val values = keys.map { key ->
-            runSettingCommand("get", "global", key).takeIf { it != "null" && it != "ERROR" } ?: "1.0"
+            val value = runSettingCommand("get", "global", key)
+            val parsed = value.toFloatOrNull()
+            if (parsed == null || !parsed.isFinite() || parsed < 0f || parsed > 10f) {
+                return "ERROR: não foi possível ler a escala $key (resposta: $value)"
+            }
+            parsed
         }
         return values.joinToString(",")
     }
@@ -97,7 +102,14 @@ class ShizukuAppManagerService : IAppManager.Stub {
         val results = keys.zip(parsed).map { (key, value) ->
             runSettingCommand("put", "global", key, value.toString())
         }
-        return if (results.all { it == "OK" }) "SUCCESS: ${parsed.joinToString(",")}" else "FAILED: ${results.joinToString(";")}"
+        if (results.any { it != "OK" }) return "FAILED: gravação não confirmada: ${results.joinToString(";")}"
+        val readBack = readAnimationScales()
+        if (readBack.startsWith("ERROR:")) return "FAILED: gravado, mas leitura de confirmação falhou: $readBack"
+        val actual = readBack.split(",").mapNotNull { it.toFloatOrNull() }
+        if (actual.size != 3 || actual.zip(parsed).any { (got, expected) -> kotlin.math.abs(got - expected) > 0.01f }) {
+            return "FAILED: valores lidos após gravação diferem do solicitado (lido: $readBack)"
+        }
+        return "SUCCESS_VERIFIED: $readBack"
     }
 
     private fun runSettingCommand(vararg args: String): String = try {
