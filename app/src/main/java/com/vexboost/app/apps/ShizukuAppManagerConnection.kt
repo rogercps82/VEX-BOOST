@@ -73,6 +73,15 @@ class ShizukuAppManagerConnection(private val context: Context) {
         return result
     }
 
+    fun readBackgroundMode(packageName: String): String =
+        connectedManager().readBackgroundMode(packageName)
+
+    fun setBackgroundMode(packageName: String, mode: String): String {
+        val result = connectedManager().setBackgroundMode(packageName, mode)
+        AppOperationAudit.record(context, "BACKGROUND_MODE_SET:$mode", packageName, result)
+        return result
+    }
+
     fun setBackgroundRestriction(packageName: String, restricted: Boolean): String {
         val result = connectedManager().setBackgroundRestriction(packageName, restricted)
         AppOperationAudit.record(context, if (restricted) "BACKGROUND_RESTRICT" else "BACKGROUND_RESTORE", packageName, result)
